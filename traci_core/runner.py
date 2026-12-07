@@ -1,3 +1,5 @@
+import os
+os.environ["FOR_DISABLE_CONSOLE_CTRL_HANDLER"] = "1"
 import sys
 import argparse
 from pathlib import Path
@@ -7,21 +9,29 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.append(str(ROOT_DIR))
 
 import traci
-from traci_core.config import SIM_CONFIG_PATH, STEP_LENGTH, EGO_VEHICLE_ID
+from traci_core.config import SIM_CONFIG_PATH, GLOSA_SIM_CONFIG_PATH, STEP_LENGTH, EGO_VEHICLE_ID
 from traci_core.controllers.longitudinal_controller import LongitudinalController
 from traci_core.controllers.overtaking_controller import OvertakingController
+from traci_core.controllers.glosa_controller import GlosaController
 from traci_core.collectors.sensor_utils import SensorUtils
+from traci_core.collectors.v2i_spat_reader import V2ISpatReader
 from traci_core.collectors.v2v_module import V2VModule
 from traci_core.scenarios.emergency_braking import EmergencyBrakingScenario
 from traci_core.scenarios.smart_overtaking import SmartOvertakingScenario
+from traci_core.scenarios.glosa_advisory import GlosaAdvisoryScenario
 from ml_engine.src.pipeline.predict_pipeline import PredictPipeline
 from ml_engine.src.pipeline.overtaking_predict_pipeline import (
     OvertakingPredictPipeline,
     OvertakingCustomData
 )
+from ml_engine.src.pipeline.glosa_predict_pipeline import (
+    GlosaPredictPipeline,
+    GlosaCustomData
+)
 from ml_engine.src.logger import logging
 
-MAX_STEPS = 450
+MAX_STEPS = 450          #for overtaking and braking
+GLOSA_MAX_STEPS = 1600   #for GLOSA
 
 
 def parse_args():
@@ -29,30 +39,42 @@ def parse_args():
     parser.add_argument(
         "--mode",
         type=str,
-        choices=["braking", "overtaking"],
+        choices=["braking", "overtaking", "glosa"],
         default="overtaking",
-        help="Run 'braking' (Function A: Longitudinal ACC & Auto-Brake) or 'overtaking' (Function B: Smart Overtaking)"
+        help="Run 'braking' (Function A), 'overtaking' (Function B), or 'glosa' (Function C: V2I GLOSA Speed Advisory)"
     )
     return parser.parse_args()
 
 
 def run(scenario_mode: str = "overtaking"):
-    logging.info(f"Starting SuMarg Simulation with V2V Sensor Fusion [{scenario_mode.upper()} MODE]...")
+    logging.info(f"Starting SuMarg Simulation [{scenario_mode.upper()} MODE]...")
     predictor = PredictPipeline()
     overtaking_predictor = OvertakingPredictPipeline() if scenario_mode == "overtaking" else None
+    glosa_predictor = GlosaPredictPipeline() if scenario_mode == "glosa" else None
     v2v = V2VModule(comm_range_meters=150.0)
 
     LEAD_VEHICLE_ID = "lead_car"
     BLOCKER_VEHICLE_ID = "blocker_car"
 
     if scenario_mode == "braking":
+        active_config_path = SIM_CONFIG_PATH
+        max_sim_steps = MAX_STEPS
         scenario = EmergencyBrakingScenario(
             lead_id=LEAD_VEHICLE_ID,
             trigger_step=60,
             stop_duration=40,
             resume_speed=11.0
         )
+    elif scenario_mode == "glosa":
+        active_config_path = GLOSA_SIM_CONFIG_PATH
+        max_sim_steps = GLOSA_MAX_STEPS
+        scenario = GlosaAdvisoryScenario(
+            ego_id=EGO_VEHICLE_ID,
+            lead_id=LEAD_VEHICLE_ID
+        )
     else:
+        active_config_path = SIM_CONFIG_PATH
+        max_sim_steps = MAX_STEPS
         scenario = SmartOvertakingScenario(
             ego_id=EGO_VEHICLE_ID,
             lead_id=LEAD_VEHICLE_ID,
@@ -65,7 +87,7 @@ def run(scenario_mode: str = "overtaking"):
 
     sumo_cmd = [
         "sumo-gui",
-        "-c", str(SIM_CONFIG_PATH),
+        "-c", str(active_config_path),
         "--step-length", str(STEP_LENGTH),
         "--start", "true",
         "--delay", "80"
@@ -76,22 +98,28 @@ def run(scenario_mode: str = "overtaking"):
     step_count = 0
 
     try:
-        while traci.simulation.getMinExpectedNumber() > 0 and step_count < MAX_STEPS:
+        while traci.simulation.getMinExpectedNumber() > 0 and step_count < max_sim_steps:
             traci.simulationStep()
             step_count += 1
             active_vehicles = traci.vehicle.getIDList()
 
-            # Front lead car lane lock: Taaki lead vehicle spontaneous lane switch na kare
             if LEAD_VEHICLE_ID in active_vehicles:
                 traci.vehicle.setLaneChangeMode(LEAD_VEHICLE_ID, 0)
 
             # Scenario updates
-            scenario.update(current_step=step_count, active_vehicles=active_vehicles, v2v_module=v2v)
+            if scenario_mode == "glosa":
+                tls_info = V2ISpatReader.scan_upcoming_tls(EGO_VEHICLE_ID, max_range=200.0) if EGO_VEHICLE_ID in active_vehicles else {"has_tls": False}
+                scenario.update(current_step=step_count, active_vehicles=active_vehicles, tls_info=tls_info)
+            else:
+                scenario.update(current_step=step_count, active_vehicles=active_vehicles, v2v_module=v2v)
 
             if EGO_VEHICLE_ID in active_vehicles:
                 if not initialized:
-                    LongitudinalController.initialize_vehicle(EGO_VEHICLE_ID)
-                    OvertakingController.initialize_vehicle(EGO_VEHICLE_ID)
+                    if scenario_mode == "glosa":
+                        GlosaController.initialize_vehicle(EGO_VEHICLE_ID)
+                    else:
+                        LongitudinalController.initialize_vehicle(EGO_VEHICLE_ID)
+                        OvertakingController.initialize_vehicle(EGO_VEHICLE_ID)
                     traci.vehicle.setLaneChangeMode(EGO_VEHICLE_ID, 0)
 
                     try:
@@ -114,10 +142,41 @@ def run(scenario_mode: str = "overtaking"):
                 ego_speed = telemetry["speed"]
                 speed_limit = telemetry["speed_limit"]
 
-                #Radar detection for same-lane leader
+                #function - c
+                if scenario_mode == "glosa" and glosa_predictor is not None:
+                    glosa_features = V2ISpatReader.get_glosa_features(EGO_VEHICLE_ID, max_range=200.0)
+                    if glosa_features is not None:
+                        custom_glosa = GlosaCustomData(
+                            dist_to_tls=glosa_features["dist_to_tls"],
+                            signal_phase=glosa_features["signal_phase"],
+                            time_to_switch=glosa_features["time_to_switch"],
+                            ego_speed=glosa_features["ego_speed"],
+                            queue_vehicles=glosa_features["queue_vehicles"],
+                            speed_limit=min(glosa_features["speed_limit"], 10.0),
+                        )
+                        optimal_glide = glosa_predictor.predict(custom_glosa.get_data_as_dataframe())
+                        GlosaController.apply_glide_speed(
+                            ego_id=EGO_VEHICLE_ID,
+                            target_glide_speed=optimal_glide,
+                            current_speed=ego_speed,
+                            signal_phase=int(glosa_features["signal_phase"]),
+                            dist_to_tls=glosa_features["dist_to_tls"],
+                            current_step=step_count,
+                        )
+                    else:
+
+                        GlosaController.apply_smooth_speed(
+                            ego_id=EGO_VEHICLE_ID,
+                            desired_speed=5.5,
+                            current_speed=ego_speed,
+                            set_cruise_color=True,
+                        )
+
+                    v2v.step_cleanup()
+                    continue
+
                 radar = SensorUtils.detect_leader(EGO_VEHICLE_ID, radar_range=100.0, current_speed=ego_speed)
 
-                #Same-lane V2V validation
                 raw_v2v_alerts = v2v.receive_for_vehicle(EGO_VEHICLE_ID, ego_pos)
                 v2v_emergency = False
 
@@ -140,7 +199,7 @@ def run(scenario_mode: str = "overtaking"):
                 if v2v_emergency:
                     logging.info("V2V SAME-LANE ALERT DETECTED: Passing emergency flag=1 to ML model.")
 
-                #1.Lateral Smart Overtaking Inference (Function B)
+                #function - b
                 overtake_triggered = False
                 if scenario_mode == "overtaking" and overtaking_predictor is not None:
                     overtake_features = SensorUtils.get_overtaking_features_for_ml(
@@ -183,7 +242,7 @@ def run(scenario_mode: str = "overtaking"):
                             current_step=step_count
                         )
 
-                #2.Longitudinal Speed / Emergency Braking Control (Function A)
+                #function - a
                 if overtake_triggered:
                     LongitudinalController.apply_control(EGO_VEHICLE_ID, target_speed=speed_limit, duration=1.0)
                 else:
