@@ -35,7 +35,6 @@ class PredictPipeline:
             scaled_features = self.preprocessor.transform(features)
             predictions = self.model.predict(scaled_features)
             
-            # Physics Guard: Negative speed nahi ho sakti
             return np.clip(predictions, 0.0, None)
         except Exception as e:
             raise CustomException(e, sys)
