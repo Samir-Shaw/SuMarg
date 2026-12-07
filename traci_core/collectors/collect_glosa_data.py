@@ -32,7 +32,6 @@ def compute_optimal_glide_speed(
     safety_buffer = 1.5 + random.gauss(0, 0.30)
     queue_delay = queue_vehicles * (1.8 + random.gauss(0, 0.20))
 
-    # Case 1: GREEN Signal (signal_phase == 2)
     if signal_phase == 2:
         effective_green = max(0.5, time_to_switch - 0.5)
         net_pass_time = effective_green - (queue_delay * 0.5)
@@ -44,14 +43,12 @@ def compute_optimal_glide_speed(
             elif req_speed <= speed_limit:
                 return req_speed
 
-        # Dilemma zone: Green expiring soon, start smooth glide for next cycle
         total_wait = time_to_switch + 22.0 + queue_delay + safety_buffer
         glide = dist_to_tls / max(total_wait, 1.0)
         if dist_to_tls < 18.0 and glide < min_glide:
             return 0.0
         return max(min_glide, min(speed_limit, glide))
 
-    # Case 2: YELLOW Signal (signal_phase == 1)
     elif signal_phase == 1:
         if dist_to_tls <= 12.0 and ego_speed >= 8.0 and queue_vehicles == 0:
             return min(ego_speed, speed_limit)
@@ -62,7 +59,6 @@ def compute_optimal_glide_speed(
             return 0.0
         return max(min_glide, min(speed_limit, glide))
 
-    # Case 3: RED Signal (signal_phase == 0)
     else:
         effective_wait = time_to_switch + queue_delay + safety_buffer
         ideal_glide = dist_to_tls / max(effective_wait, 1.0)
@@ -111,7 +107,6 @@ def run_glosa_data_generation(target_samples: int = TOTAL_SAMPLES):
             step_count = 0
             bg_counter = 0
 
-            # Remove static lead_car so ego_car gets clean, unobstructed signal approaches
             try:
                 if "lead_car" in traci.vehicle.getIDList():
                     traci.vehicle.remove("lead_car")
@@ -127,7 +122,6 @@ def run_glosa_data_generation(target_samples: int = TOTAL_SAMPLES):
                     if step_count > 20 and EGO_VEHICLE_ID not in active_vehicles:
                         break
 
-                    # A. Periodically vary signal phase & duration for full SPaT coverage
                     if step_count % 120 == 0:
                         try:
                             tls_ids = traci.trafficlight.getIDList()
@@ -138,7 +132,7 @@ def run_glosa_data_generation(target_samples: int = TOTAL_SAMPLES):
                         except traci.TraCIException:
                             pass
 
-                    # B. Inject occasional traffic on r_loop so queue_vehicles varies naturally
+
                     if step_count % 45 == 0 and EGO_VEHICLE_ID in active_vehicles:
                         bg_counter += 1
                         bg_id = f"glosa_q_ep{episode}_{bg_counter}"
@@ -155,11 +149,9 @@ def run_glosa_data_generation(target_samples: int = TOTAL_SAMPLES):
                         except traci.TraCIException:
                             pass
 
-                    # C. Vary ego approach speed across steps so model sees diverse speeds
                     if EGO_VEHICLE_ID in active_vehicles and step_count % 50 == 1:
                         traci.vehicle.setSpeed(EGO_VEHICLE_ID, random.uniform(3.5, 15.5))
 
-                    # D. Read V2I + Ego Telemetry via SensorUtils
                     if EGO_VEHICLE_ID in active_vehicles:
                         features = SensorUtils.get_glosa_features_for_ml(EGO_VEHICLE_ID, max_range=200.0)
                         if not features:
@@ -167,7 +159,6 @@ def run_glosa_data_generation(target_samples: int = TOTAL_SAMPLES):
 
                         phase = int(features["signal_phase"])
 
-                        # Keep balanced distribution (~45% RED, ~10% YELLOW, ~45% GREEN)
                         if phase == 0 and phase_counts[0] > (target_samples * 0.45):
                             continue
                         if phase == 2 and phase_counts[2] > (target_samples * 0.45):
@@ -182,7 +173,7 @@ def run_glosa_data_generation(target_samples: int = TOTAL_SAMPLES):
                             speed_limit=features["speed_limit"],
                         )
 
-                        # Realistic V2I / GPS / Radar Sensor Jitter (prevents 99.9% overfitting)
+
                         noisy_dist = max(1.0, min(200.0, features["dist_to_tls"] + random.gauss(0, 1.50)))
                         noisy_tts = max(0.1, features["time_to_switch"] + random.gauss(0, 0.30))
                         noisy_ego_speed = max(0.0, features["ego_speed"] + random.gauss(0, 0.35))
