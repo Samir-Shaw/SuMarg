@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<routes xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/routes_file.xsd">
+
+    <!-- 1. Cross-Traffic Cars: Yellow -->
+    <vType id="traffic_car" accel="2.0" decel="4.5" length="5.0" width="1.8" maxSpeed="10.0" color="255,255,0" guiShape="passenger"/>
+
+    <!-- 2. Ego Vehicle: Initial Green, capped at 10.0 m/s (36 km/h) -->
+    <vType id="ego_car_type" accel="1.5" decel="5.0" length="5.0" width="1.9" maxSpeed="10.0" speedDev="0.0" color="0,255,0" guiShape="passenger"/>
+
+    <!-- Continuous Loop passing all 3 Signals in sequence: B1 -> C1 -> D1 -->
+    <route id="r_loop" edges="A1B1 B1C1 C1D1 D1E1 E1E2 E2A2 A2A1 A1B1 B1C1 C1D1 D1E1"/>
+    <route id="r_cross_b" edges="B0B1 B1B2"/>
+    <route id="r_cross_c" edges="C0C1 C1C2"/>
+    <route id="r_cross_d" edges="D0D1 D1D2"/>
+
+    <!-- Ego Vehicle -->
+    <vehicle id="ego_car" type="ego_car_type" route="r_loop" depart="0.1" departLane="0" departPos="15" departSpeed="9.5"/>
+
+    <!-- Light Cross-Traffic at B1, C1, D1 -->
+    <flow id="flow_b" type="traffic_car" begin="2" end="3600" number="15" route="r_cross_b" departLane="0"/>
+    <flow id="flow_c" type="traffic_car" begin="2" end="3600" number="15" route="r_cross_c" departLane="0"/>
+    <flow id="flow_d" type="traffic_car" begin="2" end="3600" number="15" route="r_cross_d" departLane="0"/>
+
+</routes>
