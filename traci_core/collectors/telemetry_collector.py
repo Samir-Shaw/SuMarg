@@ -1,174 +1,98 @@
 import csv
-import sys
 import random
-from pathlib import Path
+from traci_core.config import DATASET_RAW_PATH, MAX_SPEED
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
-if str(ROOT_DIR) not in sys.path:
-    sys.path.append(str(ROOT_DIR))
-
-import traci
-from traci_core.config import ROOT_DIR, SIM_CONFIG_PATH, STEP_LENGTH, EGO_VEHICLE_ID
-from traci_core.collectors.sensor_utils import SensorUtils
-
-OVERTAKE_DATASET_RAW_PATH = ROOT_DIR / "ml_engine" / "data" / "raw" / "overtaking_data.csv"
 TOTAL_SAMPLES = 50000
 
+def calculate_row_data(vehicle_speed: float, leader_distance: float, leader_speed: float, speed_limit: float):
+    #1.Wider Radar Sensor Noise (~1.0m distance variance, ~0.6m/s speed variance)
+    noisy_distance = max(0.5, leader_distance + random.gauss(0, 1.0))
+    noisy_leader_speed = max(0.0, leader_speed + random.gauss(0, 0.6))
+    noisy_ego_speed = max(0.0, vehicle_speed + random.gauss(0, 0.4))
 
-def run_overtaking_data_generation(target_samples: int = TOTAL_SAMPLES):
-    OVERTAKE_DATASET_RAW_PATH.parent.mkdir(parents=True, exist_ok=True)
+    #2.Relative speed aur TTC
+    relative_speed = noisy_ego_speed - noisy_leader_speed
 
+    if relative_speed > 0.1:
+        time_to_collision = min(99.0, max(0.1, noisy_distance / relative_speed))
+    else:
+        time_to_collision = 99.0
+
+    #Determine V2V Emergency Flag (1 if critical gap/TTC or random emergency broadcast simulation, else 0)
+    #Approximately 15% to 20% samples will feature V2V emergency active scenarios
+    is_critical = (noisy_distance <= 8.0 or time_to_collision <= 1.5)
+    v2v_emergency_flag = 1 if (is_critical or random.random() < 0.12) else 0
+
+    #3.Base Target Speed Calculation incorporating V2V Sensor Fusion
+    min_safe_gap = 6.0
+    safe_following_gap = min_safe_gap + (noisy_ego_speed * 1.5)
+
+    if v2v_emergency_flag == 1 or noisy_distance <= min_safe_gap or time_to_collision <= 1.2:
+        #Full stop / Emergency braking triggered by V2V or On-board sensors
+        target_speed = 0.0
+
+    elif noisy_distance < safe_following_gap:
+        #Auto-braking with actuation variance
+        ratio = (noisy_distance - min_safe_gap) / max(1.0, (safe_following_gap - min_safe_gap))
+        target_speed = (noisy_leader_speed * ratio) + random.gauss(0, 0.8)
+
+    elif noisy_distance < 45.0 and noisy_leader_speed < noisy_ego_speed:
+        #Adaptive cruise control
+        target_speed = (
+            noisy_leader_speed
+            + (noisy_ego_speed - noisy_leader_speed) * ((noisy_distance - safe_following_gap) / 45.0)
+            + random.gauss(0, 1.0)
+        )
+
+    else:
+        #Free cruising with dynamic acceleration
+        accel_step = random.uniform(0.5, 3.0)
+        allowed_max = min(MAX_SPEED, speed_limit)
+        target_speed = min(allowed_max, noisy_ego_speed + accel_step) + random.gauss(0, 1.2)
+
+    #4.Physical safety clamping
+    target_speed = max(0.0, min(speed_limit, target_speed))
+
+    return [
+        round(noisy_ego_speed, 2),
+        round(noisy_leader_speed, 2),
+        round(noisy_distance, 2),
+        round(relative_speed, 2),
+        round(time_to_collision, 2),
+        round(speed_limit, 2),
+        int(v2v_emergency_flag), 
+        round(target_speed, 2)  
+    ]
+
+def generate_telemetry_dataset(num_samples: int = TOTAL_SAMPLES):
+    DATASET_RAW_PATH.parent.mkdir(parents=True, exist_ok=True)
+    
     headers = [
-        "ego_speed",
-        "lead_distance",
-        "lead_speed",
-        "left_lane_available",
-        "right_lane_available",
-        "left_gap",
-        "right_gap",
-        "decision"
+        "vehicle_speed",
+        "leader_speed",
+        "leader_distance",
+        "relative_speed",
+        "time_to_collision",
+        "speed_limit",
+        "v2v_emergency_flag", 
+        "target_speed"
     ]
 
-    sumo_cmd = [
-        "sumo",
-        "-c", str(SIM_CONFIG_PATH),
-        "--step-length", str(STEP_LENGTH),
-        "--no-step-log", "true",
-        "--collision.action", "none"
-    ]
-
-    samples_collected = 0
-    class_counts = {0: 0, 1: 0, 2: 0}
-    episode = 0
-
-    print(f"Starting Headless SUMO to capture {target_samples} calibrated overtaking telemetry samples...")
-
-    with open(OVERTAKE_DATASET_RAW_PATH, mode="w", newline="", encoding="utf-8") as file:
+    with open(DATASET_RAW_PATH, mode="w", newline="", encoding="utf-8") as file:
         writer = csv.writer(file)
         writer.writerow(headers)
 
-        while samples_collected < target_samples:
-            episode += 1
-            traci.start(sumo_cmd)
+        for _ in range(num_samples):
+            #Speed limits: 30 km/h (8.33), 50 km/h (13.89), 80 km/h (22.22)
+            speed_limit = random.choice([8.33, 13.89, 22.22])
+            vehicle_speed = random.uniform(0.0, speed_limit)
+            leader_distance = random.uniform(2.0, 80.0)
+            leader_speed = random.uniform(0.0, speed_limit)
 
-            step_count = 0
-            bg_counter = 0
-            obstacle_trigger = random.randint(40, 80)
+            row = calculate_row_data(vehicle_speed, leader_distance, leader_speed, speed_limit)
+            writer.writerow(row)
 
-            while traci.simulation.getMinExpectedNumber() > 0 and samples_collected < target_samples:
-                traci.simulationStep()
-                step_count += 1
-                active_vehicles = traci.vehicle.getIDList()
-
-                if step_count > 15 and EGO_VEHICLE_ID not in active_vehicles:
-                    break
-
-                #A.Dynamic Obstacle Waves on Lead Car
-                if "lead_car" in active_vehicles:
-                    if step_count % obstacle_trigger == 0:
-                        traci.vehicle.setSpeed("lead_car", random.uniform(1.5, 6.0))
-                    elif step_count % obstacle_trigger == (obstacle_trigger // 2):
-                        traci.vehicle.setSpeed("lead_car", random.uniform(11.0, 14.0))
-
-                #B.Ego Lane Exploration (Captures both OVERTAKE_LEFT & OVERTAKE_RIGHT scenarios)
-                if EGO_VEHICLE_ID in active_vehicles and step_count % 120 == 0:
-                    try:
-                        traci.vehicle.changeLane(EGO_VEHICLE_ID, random.choice([0, 1]), 2.0)
-                    except traci.TraCIException:
-                        pass
-
-                #C.Dynamic Adjacent Traffic Injection
-                if step_count % 25 == 0 and EGO_VEHICLE_ID in active_vehicles:
-                    bg_counter += 1
-                    bg_id = f"dyn_ep{episode}_{bg_counter}"
-                    try:
-                        traci.vehicle.add(
-                            vehID=bg_id,
-                            routeID="r_loop",
-                            typeID="traffic_car",
-                            depart="now",
-                            departLane=random.choice(["0", "1"]),
-                            departPos="free",
-                            departSpeed=str(random.uniform(6.5, 13.5))
-                        )
-                    except traci.TraCIException:
-                        pass
-
-                #D.Ego Vehicle Telemetry & Labeling via SensorUtils
-                if EGO_VEHICLE_ID in active_vehicles:
-                    telemetry = SensorUtils.get_vehicle_telemetry(EGO_VEHICLE_ID)
-                    if not telemetry:
-                        continue
-
-                    ego_speed = telemetry["speed"]
-                    radar = SensorUtils.detect_leader(EGO_VEHICLE_ID, radar_range=100.0, current_speed=ego_speed)
-                    lead_speed = radar["leader_speed"]
-                    lead_gap = radar["gap"]
-
-                    lateral = SensorUtils.scan_360_surroundings(
-                        ego_id=EGO_VEHICLE_ID,
-                        active_vehicles=active_vehicles,
-                        safety_margin=18.0
-                    )
-                    if not lateral.get("valid"):
-                        continue
-
-                    #1.Physics Ground Truth Decision with Driver Hesitation Boundary
-                    critical_dist = 22.0 + random.gauss(0, 1.4)
-                    safety_margin = 18.0 + random.gauss(0, 1.6)
-                    slow_thresh = 7.5
-
-                    is_front_blocked = (lead_gap <= critical_dist) and (lead_speed <= slow_thresh)
-                    left_really_safe = lateral["has_left"] and (lateral["left_gap"] >= safety_margin)
-                    right_really_safe = lateral["has_right"] and (lateral["right_gap"] >= safety_margin)
-
-                    if not is_front_blocked:
-                        decision = 0  #KEEP_LANE
-                    elif left_really_safe:
-                        decision = 1  #OVERTAKE_LEFT
-                    elif right_really_safe:
-                        decision = 2  #OVERTAKE_RIGHT
-                    else:
-                        decision = 0  #KEEP_LANE (Blocked)
-
-                    #2.Realistic Automotive Sensor Jitter (Prevents 99.9% Overfitting)
-                    noisy_ego_speed = max(0.0, ego_speed + random.gauss(0, 0.30))
-                    noisy_lead_dist = max(0.5, min(100.0, lead_gap + random.gauss(0, 1.20)))
-                    noisy_lead_speed = max(0.0, lead_speed + random.gauss(0, 0.50))
-                    noisy_left_gap = max(0.0, min(100.0, lateral["left_gap"] + random.gauss(0, 1.50)))
-                    noisy_right_gap = max(0.0, min(100.0, lateral["right_gap"] + random.gauss(0, 1.50)))
-
-                    sensed_left_avail = 1 if (lateral["has_left"] and noisy_left_gap >= 18.0) else 0
-                    sensed_right_avail = 1 if (lateral["has_right"] and noisy_right_gap >= 18.0) else 0
-
-                    #Occasional radar occlusion flicker (2.5%)
-                    if random.random() < 0.025:
-                        sensed_left_avail = 1 - sensed_left_avail
-                    if random.random() < 0.025:
-                        sensed_right_avail = 1 - sensed_right_avail
-
-                    writer.writerow([
-                        round(noisy_ego_speed, 2),
-                        round(noisy_lead_dist, 2),
-                        round(noisy_lead_speed, 2),
-                        sensed_left_avail,
-                        sensed_right_avail,
-                        round(noisy_left_gap, 2),
-                        round(noisy_right_gap, 2),
-                        decision
-                    ])
-
-                    samples_collected += 1
-                    class_counts[decision] += 1
-
-                    if samples_collected % 5000 == 0:
-                        print(f"Captured [{samples_collected}/{target_samples}] samples | Class counts: {class_counts}")
-
-            traci.close()
-
-    print(f"\nDone! Successfully collected {samples_collected} calibrated SUMO samples at:\n{OVERTAKE_DATASET_RAW_PATH}")
-    print(f"Final Decision Distribution (0=KEEP, 1=LEFT, 2=RIGHT): {class_counts}")
-
+    print(f"Successfully generated {num_samples} samples with V2V flag at: {DATASET_RAW_PATH}")
 
 if __name__ == "__main__":
-    run_overtaking_data_generation()
+    generate_telemetry_dataset()
