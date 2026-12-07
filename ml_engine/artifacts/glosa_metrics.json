@@ -1,0 +1,43 @@
+{
+    "best_model": "Random Forest",
+    "r2_score": 0.9652,
+    "mae": 0.2757,
+    "rmse": 0.6029,
+    "all_models": {
+        "Ridge Regression": {
+            "r2_score": 0.5597,
+            "mae": 1.5001,
+            "rmse": 2.1439
+        },
+        "Decision Tree": {
+            "r2_score": 0.953,
+            "mae": 0.2931,
+            "rmse": 0.7005
+        },
+        "Random Forest": {
+            "r2_score": 0.9652,
+            "mae": 0.2757,
+            "rmse": 0.6029
+        },
+        "Gradient Boosting": {
+            "r2_score": 0.8833,
+            "mae": 0.6128,
+            "rmse": 1.1038
+        },
+        "XGBoost": {
+            "r2_score": 0.9583,
+            "mae": 0.3198,
+            "rmse": 0.6596
+        },
+        "CatBoost": {
+            "r2_score": 0.9469,
+            "mae": 0.3798,
+            "rmse": 0.7448
+        },
+        "LightGBM": {
+            "r2_score": 0.9596,
+            "mae": 0.3139,
+            "rmse": 0.6497
+        }
+    }
+}
