@@ -18,3 +18,5 @@ Thumbs.db
 desktop.ini
 
 *.log
+
+ml_engine/artifacts/glosa_model.pkl
