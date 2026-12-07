@@ -3,12 +3,10 @@ from ml_engine.src.logger import logging
 
 
 class SmartOvertakingScenario:
-    # --- BLOCKER CAR TUNING CONTROLS ---
-    CRAWL_SPEED = 1              # Ego rukne ke baad blocker ki negligible speed (m/s)
-    CRAWL_STEPS_AFTER_STOP = 4   # Kitne steps (10 steps = 1 sec) tak negligible speed par rahegi
-    EXIT_TARGET_SPEED = 15.5       # Phir kis speed se aage nikal jayegi (m/s)
-    EXIT_RAMP_DURATION = 2.5       # Kitne seconds me smoothly EXIT_TARGET_SPEED pakdegi
-
+    CRAWL_SPEED = 1              
+    CRAWL_STEPS_AFTER_STOP = 4   
+    EXIT_TARGET_SPEED = 15.5      
+    EXIT_RAMP_DURATION = 2.5       
     def __init__(
         self,
         ego_id: str = "ego_car",
@@ -72,7 +70,6 @@ class SmartOvertakingScenario:
             return
 
         try:
-            #Initial Setup
             if not self.initial_setup_done:
                 traci.vehicle.setSpeedMode(self.lead_id, 31)
                 traci.vehicle.setLaneChangeMode(self.lead_id, 0)
@@ -85,7 +82,6 @@ class SmartOvertakingScenario:
 
             lead_pos = traci.vehicle.getPosition(self.lead_id)
 
-            #Phase 1: Lead Car Emergency Brake
             if current_step >= self.trigger_step and not self.brake_applied:
                 traci.vehicle.setSpeedMode(self.lead_id, 0)
                 traci.vehicle.setSpeed(self.lead_id, 0.0)
@@ -93,18 +89,15 @@ class SmartOvertakingScenario:
                 logging.warning(f"Step {current_step}: Lead car EMERGENCY BRAKE!")
                 self.brake_applied = True
 
-            #blocker_car controlled sequence:
             if self.blocker_id in active_vehicles and self.ego_id in active_vehicles:
                 traci.vehicle.setLaneChangeMode(self.blocker_id, 0)
                 ego_speed = traci.vehicle.getSpeed(self.ego_id)
 
-                # Jab ego_car 0 par aaye, us step ko record karein
                 if self.brake_applied and ego_speed <= 0.2 and self.ego_stop_step is None:
                     self.ego_stop_step = current_step
                     logging.info(f"Step {current_step}: Ego car reached 0 m/s. Blocker holding crawl speed...")
 
                 if self.ego_stop_step is None:
-                    #Phase A: Brake ke dauran ego_car ko copy karke saath slow hogi
                     traci.vehicle.setSpeedMode(self.blocker_id, 0)
                     ego_pos = traci.vehicle.getLanePosition(self.ego_id)
                     blocker_pos = traci.vehicle.getLanePosition(self.blocker_id)
@@ -114,12 +107,11 @@ class SmartOvertakingScenario:
                     traci.vehicle.setSpeed(self.blocker_id, sync_speed)
 
                 elif (current_step - self.ego_stop_step) < self.CRAWL_STEPS_AFTER_STOP:
-                    #Phase B: Ego 0 par aane ke baad controllable negligible speed par crawl karegi
+                    
                     traci.vehicle.setSpeedMode(self.blocker_id, 0)
                     traci.vehicle.setSpeed(self.blocker_id, self.CRAWL_SPEED)
 
                 else:
-                    #Phase C: Controlled smooth ramp-up ke saath aage nikal jayegi
                     if not self.left_cleared:
                         logging.info(
                             f"Step {current_step}: blocker_car ramping up to {self.EXIT_TARGET_SPEED} m/s "
@@ -133,7 +125,6 @@ class SmartOvertakingScenario:
                         )
                         self.left_cleared = True
 
-            #Active V2V Broadcast
             if self.brake_applied and not self.resumed and v2v_module:
                 v2v_module.broadcast(
                     sender_id=self.lead_id,
@@ -143,7 +134,6 @@ class SmartOvertakingScenario:
                     pos=lead_pos
                 )
 
-            #Lead car resume
             resume_step = self.trigger_step + self.stop_duration
             if current_step >= resume_step and not self.resumed:
                 traci.vehicle.setSpeedMode(self.lead_id, 31)
