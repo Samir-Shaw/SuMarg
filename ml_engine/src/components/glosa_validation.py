@@ -58,17 +58,14 @@ class GlosaDataValidation:
                     validation_status = False
                     logging.error(f"Column [{col}] missing in GLOSA datasets.")
 
-            # Null values check
             if train_df.isnull().sum().sum() > 0 or test_df.isnull().sum().sum() > 0:
                 validation_status = False
                 logging.error("Null values detected in GLOSA datasets.")
 
-            # Valid signal phase check (only 0=RED, 1=YELLOW, 2=GREEN allowed)
             if not set(train_df["signal_phase"].unique()).issubset({0, 1, 2}) or not set(test_df["signal_phase"].unique()).issubset({0, 1, 2}):
                 validation_status = False
                 logging.error("Invalid phase values found in 'signal_phase' column.")
 
-            # Physical bounds check on target speed
             if (train_df["optimal_glide_speed"] < 0.0).any() or (test_df["optimal_glide_speed"] < 0.0).any():
                 validation_status = False
                 logging.error("Negative values found in 'optimal_glide_speed' column.")
